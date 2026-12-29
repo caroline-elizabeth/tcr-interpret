@@ -87,7 +87,8 @@ def plot_training_curve(history: dict, path: Path) -> None:
     plt.close(fig)
 
 
-def plot_confusion(cm, labels, path: Path) -> None:
+def plot_confusion(cm, labels, path: Path,
+                   title: str = "Confusion matrix, held-out test set") -> None:
     fig, ax = plt.subplots(figsize=(6.6, 5.8))
     fig.patch.set_facecolor(SURFACE)
 
@@ -101,8 +102,7 @@ def plot_confusion(cm, labels, path: Path) -> None:
     ax.set_yticklabels(labels, fontsize=9, color=TEXT_PRIMARY)
     ax.set_xlabel("predicted", color=TEXT_PRIMARY, fontsize=10)
     ax.set_ylabel("true", color=TEXT_PRIMARY, fontsize=10)
-    ax.set_title("Confusion matrix, held-out test set",
-                 color=TEXT_PRIMARY, fontsize=12, loc="left", pad=10)
+    ax.set_title(title, color=TEXT_PRIMARY, fontsize=12, loc="left", pad=10)
 
     # Counts in every cell: the matrix is the table view.
     for i in range(cm.shape[0]):

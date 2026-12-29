@@ -16,7 +16,7 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
-from .data import PAD_IDX, VOCAB_SIZE
+from .data import BIOPHYS_NAMES, PAD_IDX, VOCAB_SIZE, biophysical_table
 
 
 class ResidueEncoder(nn.Module):
@@ -49,13 +49,27 @@ class BottleneckTCR(nn.Module):
         hidden: int = 64,
         bottleneck: int = 2,
         max_len: int = 24,
+        use_biophys: bool = False,
     ):
         super().__init__()
         self.max_len = max_len
         self.bottleneck = bottleneck
+        self.use_biophys = use_biophys
 
         self.embedding = nn.Embedding(VOCAB_SIZE, embed_dim, padding_idx=PAD_IDX)
-        self.residue_encoder = ResidueEncoder(embed_dim, hidden, bottleneck)
+
+        if use_biophys:
+            # Fixed published scales, not learned: registered as a buffer so they
+            # move with the model and are saved, but never receive gradients.
+            self.register_buffer(
+                "biophys", torch.from_numpy(biophysical_table()), persistent=True
+            )
+            extra = len(BIOPHYS_NAMES)
+        else:
+            extra = 0
+
+        # encoder input = embedding + normalised position (+ biophysical scalars)
+        self.residue_encoder = ResidueEncoder(embed_dim + extra, hidden, bottleneck)
         self.readout = nn.Linear(bottleneck, n_classes)
 
         # Cached by forward() so the training loop can apply an L1 penalty and
@@ -74,7 +88,17 @@ class BottleneckTCR(nn.Module):
         pos = idx.unsqueeze(0) / (lengths.unsqueeze(1) - 1).clamp(min=1)
         pos = pos.clamp(max=1.0).unsqueeze(-1)            # (B, L, 1) in [0, 1]
 
-        return torch.cat([emb, pos], dim=-1)               # (B, L, embed_dim + 1)
+        parts = [emb, pos]
+        if self.use_biophys:
+            parts.append(self.biophys[tokens])             # (B, L, 3)
+        return torch.cat(parts, dim=-1)
+
+    def encoder_variable_names(self) -> list[str]:
+        """Names for the encoder's input columns, in order, for PySR."""
+        names = [f"e{i}" for i in range(self.embedding.embedding_dim)] + ["pos"]
+        if self.use_biophys:
+            names += list(BIOPHYS_NAMES)
+        return names
 
     def forward(self, tokens: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         feats = self.residue_features(tokens, mask)
