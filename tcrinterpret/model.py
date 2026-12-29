@@ -1,0 +1,92 @@
+"""The bottleneck TCR model.
+
+Deliberately shaped so symbolic distillation is possible later: a per-residue
+encoder whose output is only 2 numbers, a permutation-invariant SUM over
+residues, and a linear readout. Both the encoder and the readout are narrow
+enough to hand to symbolic regression as standalone functions.
+
+    tokens -> embedding(16) + normalised position
+           -> residue_encoder MLP -> 2 dims per residue   <-- bottleneck
+           -> sum over real residues                      <-- permutation invariant
+           -> linear readout -> 6 class logits
+"""
+
+from __future__ import annotations
+
+import torch
+import torch.nn as nn
+
+from .data import PAD_IDX, VOCAB_SIZE
+
+
+class ResidueEncoder(nn.Module):
+    """Per-residue MLP: (embedding, normalised position) -> bottleneck.
+
+    Kept as its own module so it can be wrapped for distillation without
+    touching the rest of the model.
+    """
+
+    def __init__(self, embed_dim: int, hidden: int, bottleneck: int):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(embed_dim + 1, hidden),
+            nn.ReLU(),
+            nn.Linear(hidden, hidden),
+            nn.ReLU(),
+            nn.Linear(hidden, bottleneck),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # x: (..., embed_dim + 1) -> (..., bottleneck)
+        return self.net(x)
+
+
+class BottleneckTCR(nn.Module):
+    def __init__(
+        self,
+        n_classes: int = 6,
+        embed_dim: int = 16,
+        hidden: int = 64,
+        bottleneck: int = 2,
+        max_len: int = 24,
+    ):
+        super().__init__()
+        self.max_len = max_len
+        self.bottleneck = bottleneck
+
+        self.embedding = nn.Embedding(VOCAB_SIZE, embed_dim, padding_idx=PAD_IDX)
+        self.residue_encoder = ResidueEncoder(embed_dim, hidden, bottleneck)
+        self.readout = nn.Linear(bottleneck, n_classes)
+
+        # Cached by forward() so the training loop can apply an L1 penalty and
+        # so later analysis can read per-residue bottleneck values.
+        self.last_bottleneck: torch.Tensor | None = None
+        self.last_pooled: torch.Tensor | None = None
+
+    def residue_features(
+        self, tokens: torch.Tensor, mask: torch.Tensor
+    ) -> torch.Tensor:
+        """Build the per-residue encoder input: embedding + normalised position."""
+        emb = self.embedding(tokens)                       # (B, L, embed_dim)
+
+        lengths = mask.sum(dim=1).clamp(min=1)             # (B,)
+        idx = torch.arange(tokens.shape[1], device=tokens.device)
+        pos = idx.unsqueeze(0) / (lengths.unsqueeze(1) - 1).clamp(min=1)
+        pos = pos.clamp(max=1.0).unsqueeze(-1)            # (B, L, 1) in [0, 1]
+
+        return torch.cat([emb, pos], dim=-1)               # (B, L, embed_dim + 1)
+
+    def forward(self, tokens: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        feats = self.residue_features(tokens, mask)
+
+        z = self.residue_encoder(feats)                    # (B, L, bottleneck)
+        z = z * mask.unsqueeze(-1)                         # zero out padding
+        self.last_bottleneck = z
+
+        pooled = z.sum(dim=1)                              # (B, bottleneck)
+        self.last_pooled = pooled
+
+        return self.readout(pooled)
+
+    def n_params(self) -> int:
+        return sum(p.numel() for p in self.parameters())
