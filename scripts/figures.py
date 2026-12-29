@@ -121,3 +121,82 @@ def plot_confusion(cm, labels, path: Path,
 
     fig.savefig(path, dpi=160, facecolor=SURFACE, bbox_inches="tight")
     plt.close(fig)
+
+
+# Categorical slots 1-6, used for the six epitope classes. Identity is carried
+# by a legend and not by colour alone.
+EPITOPE_COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17"]
+
+
+def plot_bottleneck_vs_position(model, sym_encoder, tokens, mask, epitopes,
+                                labels, live_dims, path: Path) -> None:
+    """Mean bottleneck activation against residue position, per epitope class.
+
+    Solid = network. Dashed = symbolic surrogate. One panel per live dim.
+    """
+    import numpy as np
+    import torch
+
+    model.eval()
+    with torch.no_grad():
+        feats = model.residue_features(tokens, mask)
+        B, L, F = feats.shape
+        flat = feats.reshape(B * L, F)
+        z_net = model.residue_encoder(flat).reshape(B, L, -1).numpy()
+        try:
+            sym_encoder.switch_to_symbolic()
+            z_sym = sym_encoder(flat).reshape(B, L, -1).numpy()
+        except Exception:
+            z_sym = None
+
+    m = mask.numpy()
+    lengths = m.sum(axis=1)
+    # Normalised position, so sequences of different length are comparable.
+    nbins = 10
+    edges = np.linspace(0, 1, nbins + 1)
+    centres = (edges[:-1] + edges[1:]) / 2
+
+    n = len(live_dims)
+    fig, axes = plt.subplots(n, 1, figsize=(7.2, 3.0 * n + 0.8), sharex=True)
+    if n == 1:
+        axes = [axes]
+    fig.patch.set_facecolor(SURFACE)
+
+    for ax, dim in zip(axes, live_dims):
+        for ci, lab in enumerate(labels):
+            sel = np.array([e == lab for e in epitopes])
+            if not sel.any():
+                continue
+            colour = EPITOPE_COLORS[ci % len(EPITOPE_COLORS)]
+            for arr, style, alpha in ((z_net, "-", 1.0), (z_sym, "--", 0.9)):
+                if arr is None:
+                    continue
+                xs, ys = [], []
+                for b in range(nbins):
+                    vals = []
+                    for i in np.where(sel)[0]:
+                        Li = int(lengths[i])
+                        if Li < 2:
+                            continue
+                        pos = np.arange(Li) / (Li - 1)
+                        inb = (pos >= edges[b]) & (pos <= edges[b + 1])
+                        if inb.any():
+                            vals.append(arr[i, :Li, dim][inb].mean())
+                    if vals:
+                        xs.append(centres[b])
+                        ys.append(float(np.mean(vals)))
+                ax.plot(xs, ys, style, color=colour, linewidth=2, alpha=alpha,
+                        label=lab if style == "-" else None)
+        ax.set_ylabel(f"bottleneck dim{dim}", color=TEXT_PRIMARY, fontsize=10)
+        _style(ax)
+
+    axes[0].set_title(
+        "Bottleneck activation vs residue position\n"
+        "solid = network, dashed = symbolic surrogate (biophysical + position)",
+        color=TEXT_PRIMARY, fontsize=11, loc="left", pad=10)
+    axes[-1].set_xlabel("normalised residue position  (0 = N-terminal, 1 = C-terminal)",
+                        color=TEXT_PRIMARY, fontsize=10)
+    axes[0].legend(frameon=False, fontsize=8, labelcolor=TEXT_PRIMARY,
+                   ncol=3, loc="upper center")
+    fig.savefig(path, dpi=160, facecolor=SURFACE, bbox_inches="tight")
+    plt.close(fig)

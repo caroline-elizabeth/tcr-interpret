@@ -100,10 +100,19 @@ class BottleneckTCR(nn.Module):
             names += list(BIOPHYS_NAMES)
         return names
 
-    def forward(self, tokens: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    def forward(self, tokens: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
+        # mask is derivable from the tokens, so the model can also be called with
+        # a single tensor -- which is what SymTorch's hook capture requires.
+        if mask is None:
+            mask = tokens != PAD_IDX
+
         feats = self.residue_features(tokens, mask)
 
-        z = self.residue_encoder(feats)                    # (B, L, bottleneck)
+        # The encoder is applied pointwise, so flatten to (B*L, F) and restore.
+        # This is numerically identical and makes the encoder a plain 2D->2D
+        # function, which is the shape symbolic regression expects.
+        B, L, F = feats.shape
+        z = self.residue_encoder(feats.reshape(B * L, F)).reshape(B, L, -1)
         z = z * mask.unsqueeze(-1)                         # zero out padding
         self.last_bottleneck = z
 
