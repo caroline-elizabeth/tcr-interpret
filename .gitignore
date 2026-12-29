@@ -1,0 +1,9 @@
+# Raw data is downloaded, never committed.
+data/
+results/
+SR_output/
+outputs/
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
